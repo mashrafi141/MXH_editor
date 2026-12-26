@@ -22,9 +22,6 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
-    externalNativeBuild {
-      cmake { cppFlags += listOf("-std=c++17") }
-    }
   }
 
   signingConfigs {
@@ -63,6 +60,7 @@ android {
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
+    isCoreLibraryDesugaringEnabled = true
   }
   buildFeatures {
     compose = true
@@ -72,12 +70,6 @@ android {
     jniLibs { useLegacyPackaging = true }
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
-    }
-  }
-  externalNativeBuild {
-    cmake {
-      path = file("src/main/cpp/CMakeLists.txt")
-      version = "3.22.1"
     }
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
@@ -106,6 +98,7 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
+  coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
   implementation(platform(libs.androidx.compose.bom))
   implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)

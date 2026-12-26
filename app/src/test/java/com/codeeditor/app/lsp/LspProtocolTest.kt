@@ -6,9 +6,11 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class LspProtocolTest {
     @Test fun encodesContentLengthAsUtf8Bytes() {
         val message = JSONObject().put("jsonrpc", "2.0").put("method", "test")

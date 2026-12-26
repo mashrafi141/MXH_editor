@@ -37,6 +37,8 @@ object SyntaxHighlighter {
     private val STRING_SINGLE_PATTERN = Pattern.compile("'(\\\\.|[^'\\\\])*'")
     private val STRING_BACKTICK_PATTERN = Pattern.compile("`(\\\\.|[^`\\\\])*`")
     private val FUNCTION_CALL_PATTERN = Pattern.compile("\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()")
+    private val WORD_PATTERN = Pattern.compile("\\b[a-zA-Z_][a-zA-Z0-9_]*\\b")
+    private val ANNOTATION_PATTERN = Pattern.compile("@[a-zA-Z_][a-zA-Z0-9_.]*")
 
     // Comments
     private val SLASH_LINE_COMMENT = Pattern.compile("//.*")
@@ -218,7 +220,7 @@ object SyntaxHighlighter {
                 applyWordTokens(textToProcess, builder, PYTHON_BUILTINS, StorageTypeColor, FontWeight.Medium)
 
                 // Decorators @decorator
-                val decMatcher = Pattern.compile("@[a-zA-Z_][a-zA-Z0-9_.]*").matcher(textToProcess)
+                val decMatcher = ANNOTATION_PATTERN.matcher(textToProcess)
                 while (decMatcher.find()) {
                     builder.addStyle(SpanStyle(color = FunctionColor), decMatcher.start(), decMatcher.end())
                 }
@@ -235,7 +237,7 @@ object SyntaxHighlighter {
                 applyWordTokens(textToProcess, builder, GENERIC_TYPES, TypeColor, FontWeight.Medium)
 
                 // Annotations @Annotation
-                val annMatcher = Pattern.compile("@[a-zA-Z_][a-zA-Z0-9_.]*").matcher(textToProcess)
+                val annMatcher = ANNOTATION_PATTERN.matcher(textToProcess)
                 while (annMatcher.find()) {
                     builder.addStyle(SpanStyle(color = FunctionColor), annMatcher.start(), annMatcher.end())
                 }
@@ -380,15 +382,17 @@ object SyntaxHighlighter {
         // STEP 7: Reserved Keyword Spellchecking (VS Code-style red wavy underline for misspelled keywords)
         val misspelledList = misspellings ?: KeywordSpellChecker.findMisspellings(textToProcess, language)
         for (item in misspelledList) {
-            builder.addStyle(
-                SpanStyle(
-                    color = Color(0xFFF14C4C),
-                    textDecoration = TextDecoration.Underline,
-                    fontWeight = FontWeight.Medium
-                ),
-                item.start,
-                item.end
-            )
+            if (item.start in 0..textToProcess.length && item.end in (item.start + 1)..textToProcess.length) {
+                builder.addStyle(
+                    SpanStyle(
+                        color = Color(0xFFF14C4C),
+                        textDecoration = TextDecoration.Underline,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    item.start,
+                    item.end
+                )
+            }
         }
 
         // Overlay grammar-derived spans when a bundled Tree-sitter grammar is available.
@@ -407,8 +411,7 @@ object SyntaxHighlighter {
         color: Color,
         fontWeight: FontWeight = FontWeight.Normal
     ) {
-        val wordPattern = Pattern.compile("\\b[a-zA-Z_][a-zA-Z0-9_]*\\b")
-        val matcher = wordPattern.matcher(text)
+        val matcher = WORD_PATTERN.matcher(text)
         while (matcher.find()) {
             val word = matcher.group()
             if (tokens.contains(word)) {

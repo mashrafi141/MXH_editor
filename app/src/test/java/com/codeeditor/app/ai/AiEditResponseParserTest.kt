@@ -5,9 +5,10 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-
+@Config(sdk = [36])
 class AiEditResponseParserTest {
     @Test fun parsesStructuredJsonResponse() {
         val parsed = AiEditResponseParser.parse("""{"summary":"Fixed null check","explanation":"Avoids crash","code":"fun main() {}"}""")

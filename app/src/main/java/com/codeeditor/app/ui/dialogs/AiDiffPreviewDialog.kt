@@ -22,34 +22,36 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.codeeditor.app.ai.AiEditProposal
 
-private data class DiffLine(val marker: String, val text: String, val kind: Int)
+internal data class DiffLine(val marker: String, val text: String, val kind: Int)
 
-private fun createDiff(oldText: String, newText: String): List<DiffLine> {
-    if (oldText == newText) return listOf(DiffLine(" ", "No textual changes were generated.", 0))
-    val old = oldText.split('\n')
-    val new = newText.split('\n')
-    if (old.size.toLong() * new.size.toLong() > 1_000_000L) {
-        return buildList {
-            add(DiffLine("!", "Large file change: compact preview shown.", 2))
-            old.take(300).forEach { add(DiffLine("-", it, -1)) }
-            new.take(300).forEach { add(DiffLine("+", it, 1)) }
+internal object AiDiffBuilder {
+    fun createDiff(oldText: String, newText: String): List<DiffLine> {
+        if (oldText == newText) return listOf(DiffLine(" ", "No textual changes were generated.", 0))
+        val old = oldText.split('\n')
+        val new = newText.split('\n')
+        if (old.size.toLong() * new.size.toLong() > 1_000_000L) {
+            return buildList {
+                add(DiffLine("!", "Large file change: compact preview shown.", 2))
+                old.take(300).forEach { add(DiffLine("-", it, -1)) }
+                new.take(300).forEach { add(DiffLine("+", it, 1)) }
+            }
         }
-    }
-    val dp = Array(old.size + 1) { IntArray(new.size + 1) }
-    for (i in old.indices.reversed()) for (j in new.indices.reversed()) {
-        dp[i][j] = if (old[i] == new[j]) 1 + dp[i + 1][j + 1] else maxOf(dp[i + 1][j], dp[i][j + 1])
-    }
-    val result = ArrayList<DiffLine>()
-    var i = 0
-    var j = 0
-    while (i < old.size || j < new.size) {
-        when {
-            i < old.size && j < new.size && old[i] == new[j] -> { result += DiffLine(" ", old[i], 0); i++; j++ }
-            j < new.size && (i == old.size || dp[i][j + 1] >= dp[i + 1][j]) -> { result += DiffLine("+", new[j], 1); j++ }
-            i < old.size -> { result += DiffLine("-", old[i], -1); i++ }
+        val dp = Array(old.size + 1) { IntArray(new.size + 1) }
+        for (i in old.indices.reversed()) for (j in new.indices.reversed()) {
+            dp[i][j] = if (old[i] == new[j]) 1 + dp[i + 1][j + 1] else maxOf(dp[i + 1][j], dp[i][j + 1])
         }
+        val result = ArrayList<DiffLine>()
+        var i = 0
+        var j = 0
+        while (i < old.size || j < new.size) {
+            when {
+                i < old.size && j < new.size && old[i] == new[j] -> { result += DiffLine(" ", old[i], 0); i++; j++ }
+                j < new.size && (i == old.size || dp[i][j + 1] >= dp[i + 1][j]) -> { result += DiffLine("+", new[j], 1); j++ }
+                i < old.size -> { result += DiffLine("-", old[i], -1); i++ }
+            }
+        }
+        return result
     }
-    return result
 }
 
 @Composable
@@ -58,7 +60,7 @@ fun AiDiffPreviewDialog(
     onApply: () -> Unit,
     onReject: () -> Unit
 ) {
-    val diff = createDiff(proposal.originalDocument, proposal.resultingDocument)
+    val diff = AiDiffBuilder.createDiff(proposal.originalDocument, proposal.resultingDocument)
     AlertDialog(
         onDismissRequest = onReject,
         title = { Text("Review AI changes") },

@@ -63,13 +63,31 @@ object TreeSitterEngine {
     private val availability = ConcurrentHashMap<String, Boolean>()
     private val sessions = object : LinkedHashMap<String, Session>(16, 0.75f, true) {}
 
+    @Volatile private var cachedNodeGetType: java.lang.reflect.Method? = null
+    @Volatile private var cachedNodeGetStartByte: java.lang.reflect.Method? = null
+    @Volatile private var cachedNodeGetEndByte: java.lang.reflect.Method? = null
+    @Volatile private var cachedNodeGetChildCount: java.lang.reflect.Method? = null
+    @Volatile private var cachedNodeGetChild: java.lang.reflect.Method? = null
+
     fun supportedLanguages(): Set<String> = grammars.keys
+
+    fun aarBackedLanguages(): Set<String> = grammars.filterValues { it.className != null }.keys
+
+    fun extraNativeLanguages(): Set<String> = grammars.filterValues { it.nativeId != null }.keys
+
+    @Synchronized
+    fun activeSessionCount(): Int = sessions.size
 
     @Synchronized
     fun isAvailable(language: String): Boolean = availability[language] ?: runCatching {
         createLanguage(language, "")
         true
     }.getOrDefault(false).also { availability[language] = it }
+
+    @Synchronized
+    fun resetAvailabilityCache() {
+        availability.clear()
+    }
 
     /**
      * Apply Tree-sitter captures using an incremental per-document parse session.
@@ -83,9 +101,16 @@ object TreeSitterEngine {
         builder: AnnotatedString.Builder
     ) {
         if (source.isEmpty() || source.length > MAX_PARSE_CHARS) return
-        if (language !in grammars) return
+        if (language !in grammars || availability[language] == false) return
+        val session = try {
+            sessionFor(documentKey.ifBlank { language }, language, source)
+        } catch (_: GrammarUnavailableException) {
+            availability[language] = false
+            return
+        } catch (_: Throwable) {
+            return
+        }
         runCatching {
-            val session = sessionFor(documentKey.ifBlank { language }, language, source)
             val tree = session.tree ?: return
             val root = tree.javaClass.getMethod("getRootNode").invoke(tree)
             val offsetMap = utf16ByteToUtf16Map(source)
@@ -134,6 +159,9 @@ object TreeSitterEngine {
         }.getOrElse { ParseSummary(false, message = it.cause?.message ?: it.message) }
     }
 
+    private class GrammarUnavailableException(message: String, cause: Throwable? = null) :
+        RuntimeException(message, cause)
+
     private fun sessionFor(key: String, language: String, source: String): Session {
         val grammar = grammarFor(language, key)
         val grammarIdentity = grammar.nativeId ?: grammar.className.orEmpty()
@@ -144,7 +172,11 @@ object TreeSitterEngine {
             session = null
         }
         if (session == null) {
-            val languageObject = createLanguage(language, key)
+            val languageObject = try {
+                createLanguage(language, key)
+            } catch (error: Throwable) {
+                throw GrammarUnavailableException(error.message ?: "Grammar unavailable: $language", error)
+            }
             val parserClass = Class.forName(TS_PARSER)
             val parser = parserClass.getMethod("create").invoke(null)
             parserClass.methods.first { it.name == "setLanguage" && it.parameterCount == 1 }
@@ -238,6 +270,7 @@ object TreeSitterEngine {
             return factory.invoke(null)
         }
 
+        check(NativeGrammarBridge.isLoaded()) { "Native Tree-sitter grammar library not bundled: ${grammar.nativeId} ($documentKey)" }
         val pointer = NativeGrammarBridge.getLanguage(grammar.nativeId ?: error("Missing native grammar id"))
         check(pointer != 0L) { "Native Tree-sitter grammar unavailable: ${grammar.nativeId} ($documentKey)" }
         val languageClass = Class.forName("com.itsaky.androidide.treesitter.TSLanguage")
@@ -264,6 +297,15 @@ object TreeSitterEngine {
         runCatching { value.javaClass.methods.firstOrNull { it.name == "close" && it.parameterCount == 0 }?.invoke(value) }
     }
 
+    private fun ensureNodeMethods(nodeClass: Class<*>) {
+        if (cachedNodeGetType != null) return
+        cachedNodeGetType = runCatching { nodeClass.getMethod("getType") }.getOrNull()
+        cachedNodeGetStartByte = runCatching { nodeClass.getMethod("getStartByte") }.getOrNull()
+        cachedNodeGetEndByte = runCatching { nodeClass.getMethod("getEndByte") }.getOrNull()
+        cachedNodeGetChildCount = runCatching { nodeClass.getMethod("getChildCount") }.getOrNull()
+        cachedNodeGetChild = nodeClass.methods.firstOrNull { it.name == "getChild" && it.parameterCount == 1 }
+    }
+
     private fun walk(
         node: Any,
         byteMap: IntArray,
@@ -272,16 +314,17 @@ object TreeSitterEngine {
         visited: IntArray
     ) {
         if (depth > MAX_DEPTH || visited[0]++ >= MAX_NODES) return
-        val type = callString(node, "getType") ?: return
-        val startByte = callInt(node, "getStartByte") ?: 0
-        val endByte = callInt(node, "getEndByte") ?: startByte
+        ensureNodeMethods(node.javaClass)
+        val type = runCatching { cachedNodeGetType?.invoke(node) as? String }.getOrNull() ?: return
+        val startByte = runCatching { (cachedNodeGetStartByte?.invoke(node) as? Number)?.toInt() }.getOrNull() ?: 0
+        val endByte = runCatching { (cachedNodeGetEndByte?.invoke(node) as? Number)?.toInt() }.getOrNull() ?: startByte
         val start = byteMap.getOrElse(startByte.coerceIn(0, byteMap.lastIndex)) { 0 }
         val end = byteMap.getOrElse(endByte.coerceIn(0, byteMap.lastIndex)) { start }
         if (end > start && type != "ERROR" && type != "MISSING") {
             styleFor(type)?.let { runCatching { builder.addStyle(it, start, end) } }
         }
-        val childCount = callInt(node, "getChildCount") ?: 0
-        val getChild = node.javaClass.methods.firstOrNull { it.name == "getChild" && it.parameterCount == 1 } ?: return
+        val childCount = runCatching { (cachedNodeGetChildCount?.invoke(node) as? Number)?.toInt() }.getOrNull() ?: 0
+        val getChild = cachedNodeGetChild ?: return
         for (i in 0 until childCount) {
             val child = runCatching { getChild.invoke(node, i) }.getOrNull() ?: continue
             walk(child, byteMap, builder, depth + 1, visited)
@@ -293,11 +336,12 @@ object TreeSitterEngine {
 
     private fun walkSummary(node: Any, count: IntArray, error: BooleanArray, depth: Int) {
         if (depth > MAX_DEPTH || count[0] > MAX_NODES) return
+        ensureNodeMethods(node.javaClass)
         count[0]++
-        val type = callString(node, "getType").orEmpty()
+        val type = runCatching { cachedNodeGetType?.invoke(node) as? String }.getOrNull().orEmpty()
         if (type == "ERROR" || type == "MISSING") error[0] = true
-        val children = callInt(node, "getChildCount") ?: 0
-        val getter = node.javaClass.methods.firstOrNull { it.name == "getChild" && it.parameterCount == 1 } ?: return
+        val children = runCatching { (cachedNodeGetChildCount?.invoke(node) as? Number)?.toInt() }.getOrNull() ?: 0
+        val getter = cachedNodeGetChild ?: return
         for (i in 0 until children) {
             val child = runCatching { getter.invoke(node, i) }.getOrNull() ?: continue
             walkSummary(child, count, error, depth + 1)
@@ -317,9 +361,6 @@ object TreeSitterEngine {
 
     private fun callString(target: Any, method: String): String? =
         runCatching { target.javaClass.getMethod(method).invoke(target) as? String }.getOrNull()
-
-    private fun callInt(target: Any, method: String): Int? =
-        runCatching { (target.javaClass.getMethod(method).invoke(target) as Number).toInt() }.getOrNull()
 
     /** AndroidIDE Tree-sitter binding parses UTF-16LE; native byte offsets map to UTF-16 units. */
     private fun utf16ByteToUtf16Map(source: String): IntArray =

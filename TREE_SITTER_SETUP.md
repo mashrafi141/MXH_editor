@@ -1,45 +1,31 @@
-# MXH Editors Tree-sitter setup
+# MXH Editors — Tree-sitter Setup & Actual Build Status
 
 ## Runtime model
 
-- Tree-sitter parsing and highlighting run locally inside the Android app.
-- The first source build requires internet access, Android NDK and CMake 3.22.1 because CMake fetches
-  upstream grammar repositories (tagged releases where available; SQL/SCSS/Markdown use upstream branches) and compiles their C/C++ parser sources into
-  `libmxh_grammars.so`.
-- After the APK is built and installed, syntax parsing does not need a server or network connection.
-- The AndroidIDE Tree-sitter AAR provides the native Tree-sitter runtime and the Python, C, C++, Java,
-  Kotlin, JSON and XML grammars. Additional grammars are built from their upstream repositories.
+- Tree-sitter parsing and highlighting run locally inside the Android app with zero network requirement at runtime.
+- **Bundled AAR grammars (verified in APK merged native libs for `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`)**:
+  - `libandroid-tree-sitter.so` (runtime)
+  - `libtree-sitter-python.so` (Python)
+  - `libtree-sitter-c.so` (C)
+  - `libtree-sitter-cpp.so` (C++)
+  - `libtree-sitter-java.so` (Java)
+  - `libtree-sitter-kotlin.so` (Kotlin)
+  - `libtree-sitter-json.so` (JSON)
+  - `libtree-sitter-xml.so` (XML)
+- **Additional 17 CMake-fetched grammars (`libmxh_grammars.so`)**:
+  - Registered in `TreeSitterEngine` (`JavaScript`, `TypeScript`, `TSX`, `Go`, `Rust`, `HTML`, `CSS`, `SCSS`, `Dart`, `PHP`, `Ruby`, `Swift`, `SQL`, `Shell/Bash`, `YAML`, `TOML`, `Markdown`, `Lua`).
+  - **Not compiled in the current Gradle build**: both `externalNativeBuild` blocks were removed from `app/build.gradle.kts` because CMake `FetchContent` cloning 17 repositories/crates across 3 ABIs exceeded the cloud build timeout (`504 Gateway Time-out`).
+  - `NativeGrammarBridge` safely catches `UnsatisfiedLinkError`, exposes `isLoaded()`, and preserves the original JNI method signature `getLanguage(String grammarId)` matching `app/src/main/cpp/grammar_jni.cpp`.
+  - When `libmxh_grammars.so` is absent, those languages cleanly fall back to the built-in regex `SyntaxHighlighter`.
 
-## Grammar coverage
+## Hardening in This Build
 
-Python, C, C++, Java, Kotlin, JSON, XML, JavaScript, TypeScript, TSX, Go, Rust, HTML, CSS, SCSS,
-Dart, PHP, Ruby, Swift, SQL, Shell/Bash, YAML, TOML, Markdown and Lua. Dart and Swift parser C sources are taken from their MIT-licensed crates.io source archives; they are compiled into the same native grammar library.
+- Cached `TSNode` reflection `Method` handles in `TreeSitterEngine` to avoid repeated lookups during syntax tree walks.
+- Separated `GrammarUnavailableException` so transient walk/parse failures do not permanently disable a working AAR grammar.
+- Exposed `aarBackedLanguages()`, `extraNativeLanguages()`, `activeSessionCount()`, and `resetAvailabilityCache()`.
+- `CodeEditorViewModel` releases Tree-sitter document sessions on tab close, rename, and `onCleared()`.
+- Verified via JVM tests (`TreeSitterEngineTest`, 7 tests) covering grammar partitioning, UTF-16LE surrogate-pair and Bengali edit coordinate calculation, and safe session cleanup.
 
-Grammar availability does not mean full language intelligence. Tree-sitter supplies syntax trees,
-syntax-aware token ranges and error nodes. Completion, type checking, refactoring and symbol
-resolution require a separate language server and are not provided by Tree-sitter alone.
+## Device Verification Needed
 
-## Incremental parsing
-
-The editor maintains one bounded parser/tree session per document URI. On subsequent edits it finds
-the smallest contiguous changed region, constructs a UTF-16LE `TSInputEdit` (byte offsets and point
-columns are two bytes per UTF-16 code unit), edits the previous tree, then passes that edited tree to
-`TSParser.parseString(oldTree, newSource)`. This lets Tree-sitter reuse unchanged subtrees. A clean
-full parse is used as a recovery path if the incremental operation fails. Sessions are limited to
-eight open documents and release native resources on eviction or explicit close.
-
-## Build
-
-Open the project in Android Studio with Android NDK and CMake 3.22.1 installed, then sync and build.
-The initial CMake configure downloads grammar source from GitHub and crates.io. Subsequent builds can reuse CMake's
-FetchContent cache. Runtime operation is offline.
-
-## Limitations
-
-- The parser is bounded to 2,000,000 UTF-16 code units per document as a safety limit for mobile
-  memory use. Larger documents continue to receive the existing regex fallback highlighting.
-- Markdown block parsing is included; its upstream project documents known parser inaccuracies and
-  a separate inline grammar for full CommonMark inline structure.
-- Grammar ABI compatibility and runtime behavior must be confirmed by a successful Android NDK build
-  and device test for each ABI. This environment cannot run that build when dependency/network access
-  is unavailable.
+Because Android-compiled Bionic `.so` libraries cannot be loaded inside Linux host JVM Robolectric tests, live native parsing for the 7 bundled AAR grammars must be verified on an Android device or emulator (`TreeSitterNativeGrammarInstrumentedTest`).

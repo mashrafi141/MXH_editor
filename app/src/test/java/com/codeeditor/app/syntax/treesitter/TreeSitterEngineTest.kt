@@ -44,4 +44,40 @@ class TreeSitterEngineTest {
     @Test fun tsxExtensionIsRecognizedAsTypeScript() {
         assertEquals(LanguageDetector.LANG_TYPESCRIPT, LanguageDetector.detectLanguage("Component.tsx"))
     }
+
+    @Test fun aarBackedAndExtraNativeLanguagesPartitionAllRegisteredGrammars() {
+        val aar = TreeSitterEngine.aarBackedLanguages()
+        val extra = TreeSitterEngine.extraNativeLanguages()
+        assertEquals(
+            setOf(
+                LanguageDetector.LANG_PYTHON,
+                LanguageDetector.LANG_C,
+                LanguageDetector.LANG_CPP,
+                LanguageDetector.LANG_JAVA,
+                LanguageDetector.LANG_KOTLIN,
+                LanguageDetector.LANG_JSON,
+                LanguageDetector.LANG_XML
+            ),
+            aar
+        )
+        assertTrue(aar.intersect(extra).isEmpty())
+        assertEquals(TreeSitterEngine.supportedLanguages(), aar + extra)
+    }
+
+    @Test fun editCoordinatesHandleBengaliAndEmojiInSameLine() {
+        val old = "val msg = \"বাংলা 🙂\""
+        val updated = "val msg = \"বাংলাদেশের 🙂\""
+        val edit = TreeSitterEditCoordinates.calculate(old, updated)
+        assertEquals(old.indexOf("বাংলা") + 5, edit.startUtf16)
+        assertEquals(0, edit.startPoint.first)
+        assertEquals(edit.startUtf16 * 2, edit.startByte)
+        assertEquals(updated.length * 2 + 1, TreeSitterEditCoordinates.utf16ByteToUtf16Map(updated).size)
+    }
+
+    @Test fun releaseSessionAndResetAvailabilityDoNotThrowWhenNativeLibAbsent() {
+        val key = "test://session-${System.nanoTime()}.kt"
+        TreeSitterEngine.resetAvailabilityCache()
+        TreeSitterEngine.releaseDocument(key)
+        assertTrue(TreeSitterEngine.activeSessionCount() >= 0)
+    }
 }

@@ -21,6 +21,13 @@ class WorkspaceManager(private val context: Context) {
         private const val KEY_WORKSPACE_URI = "workspace_uri"
         private const val KEY_FONT_SIZE = "font_size"
         private const val KEY_WORD_WRAP = "word_wrap"
+
+        internal fun isValidEntryName(name: String): Boolean {
+            if (name.isBlank()) return false
+            if (name == "." || name == "..") return false
+            if (name.contains('/') || name.contains('\\') || name.contains('\u0000')) return false
+            return true
+        }
     }
 
     fun saveWorkspaceUri(uri: Uri) {
@@ -180,6 +187,9 @@ class WorkspaceManager(private val context: Context) {
         if (segments.isEmpty()) {
             return Result.failure(IllegalArgumentException("Path cannot be empty"))
         }
+        if (segments.any { !isValidEntryName(it) }) {
+            return Result.failure(IllegalArgumentException("Invalid folder path segment"))
+        }
         var currentUri = parentUri
         for (segment in segments) {
             val existing = findDirectoryChild(currentUri, segment)
@@ -237,6 +247,9 @@ class WorkspaceManager(private val context: Context) {
     }
 
     private fun createSingleFile(parentUri: Uri, fileName: String): Result<Uri> {
+        if (!isValidEntryName(fileName)) {
+            return Result.failure(IllegalArgumentException("Invalid file name"))
+        }
         try {
             // 1. Try DocumentFile.fromTreeUri (handles SAF root or subfolders without throwing UnsupportedOperationException)
             val parentDoc = DocumentFile.fromTreeUri(context, parentUri)
@@ -299,6 +312,9 @@ class WorkspaceManager(private val context: Context) {
     }
 
     private fun createSingleDirectory(parentUri: Uri, dirName: String): Result<Uri> {
+        if (!isValidEntryName(dirName)) {
+            return Result.failure(IllegalArgumentException("Invalid folder name"))
+        }
         try {
             // 1. Try DocumentFile.fromTreeUri
             val parentDoc = DocumentFile.fromTreeUri(context, parentUri)
@@ -363,6 +379,10 @@ class WorkspaceManager(private val context: Context) {
             return@withContext Result.failure(IllegalArgumentException("Name cannot be empty"))
         }
 
+        if (!isValidEntryName(trimmed)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid name"))
+        }
+
         // 1. Direct SAF DocumentsContract rename (primary API for SAF document URIs)
         try {
             val renamedUri = DocumentsContract.renameDocument(context.contentResolver, uri, trimmed)
@@ -390,10 +410,11 @@ class WorkspaceManager(private val context: Context) {
             if (uri.scheme == ContentResolver.SCHEME_FILE || uri.scheme == null) {
                 val path = uri.path
                 if (path != null) {
-                    val file = File(path)
-                    if (file.exists()) {
-                        val dest = File(file.parentFile, trimmed)
-                        if (file.renameTo(dest)) {
+                    val file = File(path).canonicalFile
+                    val parent = file.parentFile?.canonicalFile
+                    if (file.exists() && parent != null) {
+                        val dest = File(parent, trimmed).canonicalFile
+                        if (dest.path.startsWith(parent.path + File.separator) && file.renameTo(dest)) {
                             return@withContext Result.success(Uri.fromFile(dest))
                         }
                     }

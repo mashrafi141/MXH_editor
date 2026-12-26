@@ -1,9 +1,9 @@
-# MXH Editors — AI Assistant setup
+# MXH Editors — AI Assistant Setup (BYOK)
 
-The AI assistant uses Bring Your Own Key (BYOK). MXH does not ship a shared API key and does not require an MXH server.
+The AI assistant uses Bring Your Own Key (BYOK). MXH does not ship a shared API key and does not require an MXH backend server.
 
 1. Open MXH Editors and tap the sparkle/AI button in the top bar.
-2. Enter the complete Chat Completions endpoint URL.
+2. Enter the complete HTTPS Chat Completions endpoint URL.
 3. Enter the model ID required by that provider.
 4. Paste your own API key and tap **Save & Enable**.
 5. Tap **Test API connection**, or enter a coding question and tap **Ask AI**.
@@ -17,23 +17,22 @@ The AI assistant uses Bring Your Own Key (BYOK). MXH does not ship a shared API 
 | OpenRouter | `https://openrouter.ai/api/v1/chat/completions` |
 | Gemini OpenAI compatibility | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` |
 
-Use the exact model ID shown by your provider. Availability, quotas, pricing, and model names are controlled by the provider and may change.
+Use the exact model ID shown by your provider. Availability, quotas, pricing, and model names are controlled by the provider.
 
-## Compatibility and privacy
+## Security & Privacy Safeguards
 
-- The client currently implements the OpenAI-compatible `POST /chat/completions` request and `choices[0].message.content` response shape. A provider's proprietary API that uses a different schema will not work until an adapter is added.
-- The API key is encrypted using AES-GCM with a key held by Android Keystore; only ciphertext is written to app-private preferences. This reduces casual extraction risk but is not a guarantee against a compromised/rooted device.
-- Requests go directly from the device to the provider. There is no MXH-hosted proxy.
-- When the user submits a prompt, the current active file's text is included in that request. Do not send confidential code unless the provider's privacy and data-retention terms are acceptable.
-- With no saved API key, AI requests are disabled. File editing, highlighting, workspace browsing, and other local editor features remain available offline.
+- Requests require an `https://` endpoint and go directly from the device to the configured provider.
+- The API key is encrypted with AES/GCM using a key stored in Android Keystore (`mxh_ai_api_key_v1`); only ciphertext is saved in `mxh_ai_settings.xml`.
+- `mxh_ai_settings.xml` and `lsp-workspaces/` are excluded from Android cloud backup and device transfer (`backup_rules.xml`, `data_extraction_rules.xml`).
+- Error messages redact the configured API key and any `Bearer ...` token before display.
+- When no valid key/model/endpoint is saved, AI requests are disabled while local editing and highlighting continue offline.
 
-## AI-assisted editing (MXH 2.6.0)
+## Supported Actions
 
-With a configured key, the assistant also offers:
+- **Ask AI** & **Explain code**: Read-only Q&A and explanations including the active file as untrusted input.
+- **Inline completion**, **Debug & fix**, **Refactor**, **Generate change**: Always produce a local diff preview (`AiDiffPreviewDialog`). Nothing changes until **Apply changes** is pressed, and applied edits are undoable.
 
-- **Inline completion**: asks for a continuation at the current cursor position and proposes inserting only the generated fragment.
-- **Debug & fix**: asks the model for a complete corrected replacement file.
-- **Refactor**: asks for a complete refactored replacement file.
-- **Generate change**: asks for a complete replacement implementing the user's instruction.
+## Verification Status
 
-Every edit action creates a local diff preview. The source document is not modified until **Apply changes** is pressed; **Reject** discards the proposal. Applied changes are added to the editor's undo history. AI suggestions are model-generated and must be reviewed and tested by the user; they are not guaranteed to compile or be correct.
+- Automated mock-HTTP verification (`AiAssistantClientTest`, `AiConfigTest`, `AiEditResponseParserTest`, `AiDiffBuilderTest`) passes with 0 failures, covering HTTPS enforcement, disabled state, `ask`, `explain`, all 4 edit tasks, HTTP 401/403, 429, 503, malformed JSON, timeouts, and secret redaction.
+- **Live provider calls were not executed** in this environment because no user API key was provided.

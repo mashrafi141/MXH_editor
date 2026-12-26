@@ -19,7 +19,8 @@ class LocalLanguageServerManager(private val context: Context) {
         /** Basename of a PIE executable packaged under jniLibs/<abi>/ (for example libclangd.so). */
         val executableRelativePath: String,
         val arguments: List<String> = emptyList(),
-        val runtimeRequirements: String = "Android-compatible executable must be bundled in the APK"
+        val runtimeRequirements: String = "Android-compatible executable must be bundled in the APK",
+        val bundledVersion: String? = null
     )
 
     private val specs = ConcurrentHashMap<String, ServerSpec>()
@@ -48,7 +49,7 @@ class LocalLanguageServerManager(private val context: Context) {
             ServerSpec("typescript", "TypeScript / JavaScript Language Server", setOf("javascript", "javascriptreact", "typescript", "typescriptreact"), "libtypescript-language-server.so", listOf("--stdio"), "Android Node runtime and TypeScript server payload must be APK-bundled; launcher must be a native PIE executable."),
             ServerSpec("jdtls", "Eclipse JDT Language Server", setOf("java"), "libjdtls.so", runtimeRequirements = "Android-compatible JRE/JDT LS launcher and payload. Standard desktop JDT LS builds are not compatible."),
             ServerSpec("kotlin-language-server", "Kotlin Language Server", setOf("kotlin"), "libkotlin-language-server.so", runtimeRequirements = "Android-compatible JVM/Kotlin LSP launcher and runtime; verify Android compatibility."),
-            ServerSpec("gopls", "gopls (Go)", setOf("go"), "libgopls.so", runtimeRequirements = "gopls built as Android PIE for every APK ABI, with Go workspace metadata."),
+            ServerSpec("gopls", "gopls (Go)", setOf("go"), "libgopls.so", runtimeRequirements = "Bundled as Android PIE (16KB-aligned on 64-bit ABIs). Full Go package loading additionally requires a `go` toolchain binary in PATH.", bundledVersion = "v0.25.0"),
             ServerSpec("rust-analyzer", "rust-analyzer", setOf("rust"), "librust-analyzer.so", runtimeRequirements = "rust-analyzer built as Android PIE for every APK ABI, with Cargo sysroot."),
             ServerSpec("html-language-server", "HTML Language Server", setOf("html"), "libhtml-language-server.so", runtimeRequirements = "Native Android launcher plus bundled Node runtime and HTML LS package."),
             ServerSpec("css-language-server", "CSS Language Server", setOf("css", "scss", "less"), "libcss-language-server.so", runtimeRequirements = "Native Android launcher plus bundled Node runtime and CSS LS package."),
@@ -105,6 +106,34 @@ class LocalLanguageServerManager(private val context: Context) {
         return AutoCloseable { bucket.remove(listener) }
     }
 
+
+    data class ServerStatus(
+        val spec: ServerSpec,
+        val isBundled: Boolean,
+        val state: LocalLanguageServer.State,
+        val lastError: String?,
+        val stderrTail: String,
+        val packageSizeBytes: Long? = null
+    )
+
+    fun serverStatuses(): List<ServerStatus> = registeredServers().map { spec ->
+        val file = executableFile(spec)
+        val bundled = file.let { it.isFile && it.canRead() && it.canExecute() }
+        val client = clients[spec.id]
+        ServerStatus(
+            spec = spec,
+            isBundled = bundled,
+            state = client?.state ?: LocalLanguageServer.State.STOPPED,
+            lastError = client?.lastError,
+            stderrTail = client?.lastStderr.orEmpty(),
+            packageSizeBytes = if (bundled) file.length() else null
+        )
+    }
+
+    fun stopServer(serverId: String) {
+        clients[serverId]?.stop()
+        activeWorkspacePaths.remove(serverId)
+    }
 
     fun stopAll() {
         clients.values.forEach { it.stop() }

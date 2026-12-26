@@ -42,14 +42,11 @@ data class AiEditProposal(
     val insertedText: String? = null
 )
 
-class AiAssistantClient(context: Context) {
+class AiAssistantClient(
+    context: Context,
+    private val client: OkHttpClient = defaultHttpClient()
+) {
     private val prefs = context.getSharedPreferences("mxh_ai_settings", Context.MODE_PRIVATE)
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(120, TimeUnit.SECONDS)
-        .build()
 
     fun loadConfig(): AiConfig = AiConfig(
         endpoint = prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions") ?: "",
@@ -58,11 +55,16 @@ class AiAssistantClient(context: Context) {
     )
 
     fun saveConfig(config: AiConfig) {
-        require(config.endpoint.startsWith("https://", ignoreCase = true)) { "Use an HTTPS API endpoint to protect your API key." }
+        val endpoint = config.endpoint.trim()
+        val model = config.model.trim()
+        val apiKey = config.apiKey.trim()
+        require(endpoint.startsWith("https://", ignoreCase = true)) { "Use an HTTPS API endpoint to protect your API key." }
+        require(model.isNotBlank()) { "Enter a valid model ID before saving." }
+        require(apiKey.isNotBlank()) { "Enter your API key before saving." }
         prefs.edit()
-            .putString("endpoint", config.endpoint.trim())
-            .putString("model", config.model.trim())
-            .putString("api_key", encrypt(config.apiKey.trim()))
+            .putString("endpoint", endpoint)
+            .putString("model", model)
+            .putString("api_key", encrypt(apiKey))
             .apply()
     }
 
@@ -83,6 +85,16 @@ class AiAssistantClient(context: Context) {
         }
         chat(config, system, user)
     }
+
+    suspend fun explain(config: AiConfig, code: String, language: String, extraPrompt: String = ""): String =
+        ask(
+            config = config,
+            prompt = buildString {
+                append("Explain what this $language code does clearly, highlighting key logic, edge cases, and potential bugs.")
+                if (extraPrompt.isNotBlank()) append("\n\nFocus on: ").append(extraPrompt.trim())
+            },
+            code = code
+        )
 
     /** Produces a reviewable edit. No source file is changed until the user presses Apply. */
     suspend fun generateEdit(
@@ -126,7 +138,19 @@ Return exactly one valid JSON object and no Markdown fences, with keys: summary 
 
     private fun parseEditResponse(raw: String): AiEditResponseParser.Parsed = AiEditResponseParser.parse(raw)
 
+    private fun redactSecret(message: String, apiKey: String): String {
+        var sanitized = message
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.length >= 4) {
+            sanitized = sanitized.replace(trimmedKey, "[REDACTED]")
+        }
+        return sanitized.replace(Regex("(?i)Bearer\\s+[A-Za-z0-9._\\-+/=]+"), "Bearer [REDACTED]")
+    }
+
     private fun chat(config: AiConfig, system: String, user: String): String {
+        val endpoint = config.endpoint.trim()
+        require(endpoint.startsWith("https://", ignoreCase = true)) { "Use an HTTPS API endpoint to protect your API key." }
+        val apiKey = config.apiKey.trim()
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
             .put(JSONObject().put("role", "user").put("content", user))
@@ -136,26 +160,44 @@ Return exactly one valid JSON object and no Markdown fences, with keys: summary 
             .put("temperature", 0.1)
         val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         val request = Request.Builder()
-            .url(config.endpoint.trim())
-            .header("Authorization", "Bearer ${config.apiKey.trim()}")
+            .url(endpoint)
+            .header("Authorization", "Bearer $apiKey")
             .header("Content-Type", "application/json")
             .post(body)
             .build()
-        return client.newCall(request).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val detail = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
-                throw IllegalStateException("AI API error ${response.code}: ${detail?.takeIf { !it.isNullOrBlank() } ?: raw.take(500)}")
-            }
-            val json = JSONObject(raw)
-            val content = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.opt("content")
-            when (content) {
-                is String -> content
-                is JSONArray -> buildString {
-                    for (i in 0 until content.length()) append(content.optJSONObject(i)?.optString("text").orEmpty())
+        return try {
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val detail = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }
+                        .getOrNull()?.takeIf { it.isNotBlank() } ?: raw.take(300)
+                    val safeDetail = redactSecret(detail, apiKey)
+                    val reason = when (response.code) {
+                        401, 403 -> "Authentication failed (HTTP ${response.code}). Check your API key."
+                        429 -> "Rate limit exceeded (HTTP 429). Wait and try again."
+                        in 500..599 -> "Provider server error (HTTP ${response.code})."
+                        else -> "AI API error ${response.code}"
+                    }
+                    throw IllegalStateException(if (safeDetail.isNotBlank()) "$reason $safeDetail" else reason)
                 }
-                else -> error("Unsupported response. Use an OpenAI-compatible Chat Completions endpoint.")
+                val json = runCatching { JSONObject(raw) }.getOrElse {
+                    throw IllegalStateException("Malformed JSON response from AI provider.")
+                }
+                val content = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.opt("content")
+                when (content) {
+                    is String -> content
+                    is JSONArray -> buildString {
+                        for (i in 0 until content.length()) append(content.optJSONObject(i)?.optString("text").orEmpty())
+                    }
+                    else -> error("Unsupported response. Use an OpenAI-compatible Chat Completions endpoint.")
+                }
             }
+        } catch (timeout: java.net.SocketTimeoutException) {
+            throw IllegalStateException("AI request timed out. Check your connection or try a smaller file.", timeout)
+        } catch (host: java.net.UnknownHostException) {
+            throw IllegalStateException("Could not reach the AI provider host. Check your internet connection and endpoint URL.", host)
+        } catch (io: java.io.IOException) {
+            throw IllegalStateException("Network error contacting AI provider: ${redactSecret(io.message.orEmpty(), apiKey)}", io)
         }
     }
 
@@ -191,7 +233,16 @@ Return exactly one valid JSON object and no Markdown fences, with keys: summary 
         return generator.generateKey()
     }
 
-    companion object { private const val KEY_ALIAS = "mxh_ai_api_key_v1" }
+    companion object {
+        private const val KEY_ALIAS = "mxh_ai_api_key_v1"
+
+        private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
+            .build()
+    }
 }
 
 /** Strict, testable parser for structured AI edit responses. */

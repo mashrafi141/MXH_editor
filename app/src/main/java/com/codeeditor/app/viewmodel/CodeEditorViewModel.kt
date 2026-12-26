@@ -9,6 +9,7 @@ import com.codeeditor.app.model.EditorSettings
 import com.codeeditor.app.model.FileNode
 import com.codeeditor.app.model.FindReplaceState
 import com.codeeditor.app.storage.WorkspaceManager
+import com.codeeditor.app.syntax.treesitter.TreeSitterEngine
 import com.codeeditor.app.util.LanguageDetector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -244,12 +245,15 @@ class CodeEditorViewModel(application: Application) : AndroidViewModel(applicati
         if (index !in tabs.indices) return
 
         val doc = tabs[index]
+        val savingContent = doc.content
         viewModelScope.launch {
-            val result = workspaceManager.writeFile(doc.uri, doc.content)
+            val result = workspaceManager.writeFile(doc.uri, savingContent)
             result.onSuccess {
-                val updatedDoc = doc.copy(savedContent = doc.content)
-                val updatedTabs = tabs.toMutableList().apply { set(index, updatedDoc) }
-                _openTabs.value = updatedTabs
+                _openTabs.update { currentTabs ->
+                    currentTabs.map { tab ->
+                        if (tab.uri == doc.uri) tab.copy(savedContent = savingContent) else tab
+                    }
+                }
                 _snackbarMessage.value = "Saved ${doc.name}"
             }.onFailure {
                 _snackbarMessage.value = "Failed to save ${doc.name}: ${it.localizedMessage}"
@@ -275,12 +279,14 @@ class CodeEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun confirmCloseTabWithSave() {
         val pending = _pendingCloseTab.value ?: return
-        val (index, doc) = pending
+        val doc = pending.second
+        val savingContent = doc.content
         viewModelScope.launch {
-            val result = workspaceManager.writeFile(doc.uri, doc.content)
+            val result = workspaceManager.writeFile(doc.uri, savingContent)
             result.onSuccess {
                 _snackbarMessage.value = "Saved ${doc.name}"
-                forceCloseTab(index)
+                val currentIndex = _openTabs.value.indexOfFirst { it.uri == doc.uri }
+                if (currentIndex != -1) forceCloseTab(currentIndex)
             }.onFailure {
                 _snackbarMessage.value = "Failed to save ${doc.name}: ${it.localizedMessage}"
             }
@@ -290,7 +296,8 @@ class CodeEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun confirmCloseTabDiscard() {
         val pending = _pendingCloseTab.value ?: return
-        forceCloseTab(pending.first)
+        val currentIndex = _openTabs.value.indexOfFirst { it.uri == pending.second.uri }
+        if (currentIndex != -1) forceCloseTab(currentIndex)
         _pendingCloseTab.value = null
     }
 
@@ -301,6 +308,7 @@ class CodeEditorViewModel(application: Application) : AndroidViewModel(applicati
         val closingDoc = tabs.removeAt(index)
         undoStacks.remove(closingDoc.uri)
         redoStacks.remove(closingDoc.uri)
+        TreeSitterEngine.releaseDocument("${closingDoc.uri}#${closingDoc.name}")
 
         _openTabs.value = tabs
         val currentIndex = _activeTabIndex.value
@@ -423,11 +431,14 @@ class CodeEditorViewModel(application: Application) : AndroidViewModel(applicati
                 val tabIndex = tabs.indexOfFirst { it.uri == uri }
                 if (tabIndex != -1) {
                     val oldDoc = tabs[tabIndex]
+                    TreeSitterEngine.releaseDocument("${oldDoc.uri}#${oldDoc.name}")
                     tabs[tabIndex] = oldDoc.copy(
                         uri = newUri,
                         name = trimmed,
                         language = LanguageDetector.detectLanguage(trimmed)
                     )
+                    undoStacks.remove(oldDoc.uri)?.let { undoStacks[newUri] = it }
+                    redoStacks.remove(oldDoc.uri)?.let { redoStacks[newUri] = it }
                     _openTabs.value = tabs
                 }
                 refreshFileTree()
@@ -561,5 +572,10 @@ class CodeEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clearSnackbar() {
         _snackbarMessage.value = null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        TreeSitterEngine.clearSessions()
     }
 }

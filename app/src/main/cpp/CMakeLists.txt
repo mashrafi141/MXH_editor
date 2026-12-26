@@ -81,20 +81,19 @@ function(mxh_add_grammar target source_dir)
     set_property(GLOBAL APPEND PROPERTY MXH_GRAMMAR_OBJECTS "$<TARGET_OBJECTS:${target}>")
 endfunction()
 
-# Official/community grammars with permissive upstream licenses. Tagged releases are used where
-# available; SCSS and Markdown use their active upstream branches. Existing base grammars remain
-# in the AndroidIDE AAR dependency.
-mxh_fetch(ts_javascript tree-sitter/tree-sitter-javascript v0.25.0)
+# Official/community grammars with permissive upstream licenses, pinned to ABI 13/14 versions
+# compatible with android-tree-sitter 4.3.3 (which accepts LANGUAGE_VERSION 13..14 only).
+mxh_fetch(ts_javascript tree-sitter/tree-sitter-javascript v0.23.1)
 mxh_add_grammar(grammar_javascript "${ts_javascript_SOURCE_DIR}/src")
 
 mxh_fetch(ts_typescript tree-sitter/tree-sitter-typescript v0.23.2)
 mxh_add_grammar(grammar_typescript "${ts_typescript_SOURCE_DIR}/typescript/src")
 mxh_add_grammar(grammar_tsx "${ts_typescript_SOURCE_DIR}/tsx/src")
 
-mxh_fetch(ts_go tree-sitter/tree-sitter-go v0.25.0)
+mxh_fetch(ts_go tree-sitter/tree-sitter-go v0.23.4)
 mxh_add_grammar(grammar_go "${ts_go_SOURCE_DIR}/src")
 
-mxh_fetch(ts_rust tree-sitter/tree-sitter-rust v0.24.0)
+mxh_fetch(ts_rust tree-sitter/tree-sitter-rust v0.23.3)
 mxh_add_grammar(grammar_rust "${ts_rust_SOURCE_DIR}/src")
 
 mxh_fetch(ts_html tree-sitter/tree-sitter-html v0.23.2)
@@ -106,25 +105,24 @@ mxh_add_grammar(grammar_css "${ts_css_SOURCE_DIR}/src")
 mxh_fetch(ts_scss serenadeai/tree-sitter-scss master)
 mxh_add_grammar(grammar_scss "${ts_scss_SOURCE_DIR}/src")
 
-# These upstream Git repositories omit generated parser.c files. The crates.io source archives
-# include the generated parser and scanner C files, so only C compilation is needed (no Rust runtime).
-mxh_fetch_crate(ts_dart https://crates.io/api/v1/crates/tree-sitter-dart/0.3.0/download)
+# Pinned to the last ABI-14 commit with generated src/parser.c.
+mxh_fetch(ts_dart UserNobody14/tree-sitter-dart e81af6ab94a728ed99c30083be72d88e6d56cf9e)
 mxh_add_grammar(grammar_dart "${ts_dart_SOURCE_DIR}/src")
 
-mxh_fetch(ts_php tree-sitter/tree-sitter-php v0.24.2)
+mxh_fetch(ts_php tree-sitter/tree-sitter-php v0.23.12)
 mxh_add_grammar(grammar_php "${ts_php_SOURCE_DIR}/php/src")
 
 mxh_fetch(ts_ruby tree-sitter/tree-sitter-ruby v0.23.1)
 mxh_add_grammar(grammar_ruby "${ts_ruby_SOURCE_DIR}/src")
 
-mxh_fetch_crate(ts_swift https://crates.io/api/v1/crates/tree-sitter-swift/0.7.1/download)
+mxh_fetch_crate(ts_swift https://crates.io/api/v1/crates/tree-sitter-swift/0.7.0/download)
 mxh_add_grammar(grammar_swift "${ts_swift_SOURCE_DIR}/src")
 
-# SQL publishes its generated parser on the gh-pages branch (not on main).
-mxh_fetch(ts_sql DerekStride/tree-sitter-sql gh-pages)
+# SQL publishes generated parser.c on gh-pages; pinned to ABI-14 commit.
+mxh_fetch(ts_sql DerekStride/tree-sitter-sql b9d109588d5b5ed986c857464830c2f0bef53f18)
 mxh_add_grammar(grammar_sql "${ts_sql_SOURCE_DIR}/src")
 
-mxh_fetch(ts_bash tree-sitter/tree-sitter-bash v0.25.1)
+mxh_fetch(ts_bash tree-sitter/tree-sitter-bash v0.23.3)
 mxh_add_grammar(grammar_bash "${ts_bash_SOURCE_DIR}/src")
 
 mxh_fetch(ts_yaml tree-sitter-grammars/tree-sitter-yaml v0.7.2)
@@ -133,13 +131,14 @@ mxh_add_grammar(grammar_yaml "${ts_yaml_SOURCE_DIR}/src")
 mxh_fetch(ts_toml tree-sitter-grammars/tree-sitter-toml v0.7.0)
 mxh_add_grammar(grammar_toml "${ts_toml_SOURCE_DIR}/src")
 
-mxh_fetch(ts_markdown tree-sitter-grammars/tree-sitter-markdown split_parser)
+mxh_fetch(ts_markdown tree-sitter-grammars/tree-sitter-markdown v0.3.2)
 mxh_add_grammar(grammar_markdown "${ts_markdown_SOURCE_DIR}/tree-sitter-markdown/src")
 
-mxh_fetch(ts_lua tree-sitter-grammars/tree-sitter-lua v0.4.1)
+mxh_fetch(ts_lua tree-sitter-grammars/tree-sitter-lua v0.3.0)
 mxh_add_grammar(grammar_lua "${ts_lua_SOURCE_DIR}/src")
 
 get_property(grammar_objects GLOBAL PROPERTY MXH_GRAMMAR_OBJECTS)
 add_library(mxh_grammars SHARED grammar_jni.cpp ${grammar_objects})
+target_link_options(mxh_grammars PRIVATE "-Wl,-z,max-page-size=16384")
 find_library(log_lib log)
 target_link_libraries(mxh_grammars PRIVATE ${log_lib})

@@ -18,6 +18,7 @@ class LspDocumentSession internal constructor(
     val languageId: String,
     private val mirrorFile: File,
     private var version: Int,
+    private var lastSyncedText: String,
     val diagnostics: LspDiagnosticsStore,
     private val onClose: (String) -> Unit
 ) {
@@ -26,22 +27,30 @@ class LspDocumentSession internal constructor(
     suspend fun update(text: String) {
         check(!closed.get()) { "LSP document session is closed" }
         withContext(Dispatchers.IO) { mirrorFile.writeText(text, Charsets.UTF_8) }
+        val previous = lastSyncedText
         version += 1
-        server.didChange(documentUri, version, text)
+        lastSyncedText = text
+        server.didChangeIncremental(documentUri, version, previous, text)
     }
 
     suspend fun save(text: String) {
         check(!closed.get()) { "LSP document session is closed" }
         withContext(Dispatchers.IO) { mirrorFile.writeText(text, Charsets.UTF_8) }
+        lastSyncedText = text
         server.didSave(documentUri, text)
     }
 
     suspend fun completion(line: Int, character: Int) = server.completion(documentUri, line, character)
     suspend fun hover(line: Int, character: Int) = server.hover(documentUri, line, character)
     suspend fun definition(line: Int, character: Int) = server.definition(documentUri, line, character)
+    suspend fun declaration(line: Int, character: Int) = server.declaration(documentUri, line, character)
     suspend fun references(line: Int, character: Int) = server.references(documentUri, line, character)
     suspend fun formatting() = server.formatting(documentUri)
     suspend fun documentSymbols() = server.documentSymbols(documentUri)
+    suspend fun signatureHelp(line: Int, character: Int) = server.signatureHelp(documentUri, line, character)
+    suspend fun rename(line: Int, character: Int, newName: String) = server.rename(documentUri, line, character, newName)
+    suspend fun codeActions(range: JSONObject, diagnostics: org.json.JSONArray = org.json.JSONArray()) =
+        server.codeActions(documentUri, range, diagnostics)
 
     suspend fun close() {
         if (closed.compareAndSet(false, true)) {
@@ -104,7 +113,7 @@ suspend fun LocalLanguageServerManager.openDocument(
             client.start(Uri.fromFile(workspace), workspace.absolutePath).getOrThrow()
         }
         client.didOpen(uri, languageId, 1, content)
-        Result.success(LspDocumentSession(client, uri, original, languageId, file, 1, diagnostics) {
+        Result.success(LspDocumentSession(client, uri, original, languageId, file, 1, content, diagnostics) {
             unmapMirrorUri(it)
             listener?.close()
         })

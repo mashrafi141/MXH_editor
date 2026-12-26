@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class LocalLanguageServer(
     private val context: Context,
-    private val serverId: String,
+    val serverId: String,
     private val executableRelativePath: String,
     private val arguments: List<String> = emptyList(),
     private val executableResolver: (() -> File)? = null,
@@ -38,11 +38,15 @@ class LocalLanguageServer(
             "completion" -> "completionProvider"
             "hover" -> "hoverProvider"
             "definition" -> "definitionProvider"
+            "declaration" -> "declarationProvider"
             "references" -> "referencesProvider"
             "formatting" -> "documentFormattingProvider"
             "rename" -> "renameProvider"
             "codeAction" -> "codeActionProvider"
             "semanticTokens" -> "semanticTokensProvider"
+            "documentSymbol" -> "documentSymbolProvider"
+            "workspaceSymbol" -> "workspaceSymbolProvider"
+            "signatureHelp" -> "signatureHelpProvider"
             else -> capability
         }
         val value = serverCapabilities.opt(key)
@@ -53,14 +57,26 @@ class LocalLanguageServer(
         }
     }
 
+    fun supportsIncrementalSync(): Boolean {
+        return when (val sync = serverCapabilities.opt("textDocumentSync")) {
+            is Number -> sync.toInt() == 2
+            is JSONObject -> sync.optInt("change", 0) == 2
+            else -> false
+        }
+    }
+
+    fun isAlive(): Boolean = process?.isAlive == true
+
     private var process: Process? = null
     private var writer: BufferedOutputStream? = null
     private var readerThread: Thread? = null
     private val requestId = AtomicInteger(1)
     private val pending = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<JSONObject>>()
     private val outputLock = Any()
+    private val stderrLock = Any()
     @Volatile private var stderrTail: String = ""
     @Volatile private var rootWorkspaceFolders: JSONArray = JSONArray()
+    @Volatile private var intentionalStop: Boolean = false
 
     fun isInstalled(): Boolean = executableFile().let { it.isFile && it.canRead() && it.canExecute() }
 
@@ -72,7 +88,9 @@ class LocalLanguageServer(
                 check(executable.isFile && executable.canExecute()) {
                     "Local server '$serverId' is not bundled in this APK for the device ABI"
                 }
+                intentionalStop = false
                 state = State.STARTING
+                synchronized(stderrLock) { stderrTail = "" }
                 val command = listOf(executable.absolutePath) + arguments
                 val builder = ProcessBuilder(command)
                 workspacePath?.let { builder.directory(File(it)) }
@@ -80,6 +98,12 @@ class LocalLanguageServer(
                 builder.environment()["TMPDIR"] = context.cacheDir.absolutePath
                 builder.environment()["TMP"] = context.cacheDir.absolutePath
                 builder.environment()["TEMP"] = context.cacheDir.absolutePath
+                val goCacheRoot = File(context.cacheDir, "lsp-go-cache").apply { mkdirs() }
+                val goPathRoot = File(context.filesDir, "lsp-gopath").apply { mkdirs() }
+                builder.environment()["XDG_CACHE_HOME"] = File(context.cacheDir, "lsp-xdg-cache").apply { mkdirs() }.absolutePath
+                builder.environment()["GOPATH"] = goPathRoot.absolutePath
+                builder.environment()["GOCACHE"] = goCacheRoot.absolutePath
+                builder.environment()["GOMODCACHE"] = File(goPathRoot, "pkg/mod").apply { mkdirs() }.absolutePath
                 val serverDirectory = executable.parentFile?.absolutePath.orEmpty()
                 builder.environment()["PATH"] = "$serverDirectory:/system/bin:/system/xbin"
                 builder.environment()["LD_LIBRARY_PATH"] = serverDirectory
@@ -90,10 +114,14 @@ class LocalLanguageServer(
                 process = started
                 writer = BufferedOutputStream(started.outputStream)
                 readerThread = Thread({ readLoop(started) }, "lsp-$serverId-reader").apply { isDaemon = true; start() }
-                Thread({ started.errorStream.bufferedReader().useLines { lines ->
-                    // Drain stderr so verbose servers cannot block on a full pipe.
-                    lines.forEach { line ->
-                        stderrTail = (stderrTail + line + "\n").takeLast(8_000)
+                Thread({ runCatching {
+                    started.errorStream.bufferedReader().useLines { lines ->
+                        // Drain stderr so verbose servers cannot block on a full pipe.
+                        lines.forEach { line ->
+                            synchronized(stderrLock) {
+                                stderrTail = (stderrTail + line + "\n").takeLast(8_000)
+                            }
+                        }
                     }
                 } }, "lsp-$serverId-stderr").apply { isDaemon = true; start() }
                 val capabilities = JSONObject()
@@ -109,12 +137,16 @@ class LocalLanguageServer(
                             .put("willSave", false)
                             .put("willSaveWaitUntil", false)
                             .put("didSave", JSONObject().put("includeText", true).put("dynamicRegistration", false))
-                            .put("change", 1))
-                        .put("completion", JSONObject().put("completionItem", JSONObject().put("snippetSupport", false)))
-                        .put("hover", JSONObject())
+                            .put("change", 2))
+                        .put("completion", JSONObject().put("completionItem", JSONObject()
+                            .put("snippetSupport", false)
+                            .put("insertReplaceSupport", true)
+                            .put("documentationFormat", JSONArray().put("plaintext").put("markdown"))))
+                        .put("hover", JSONObject().put("contentFormat", JSONArray().put("plaintext").put("markdown")))
                         .put("definition", JSONObject())
+                        .put("declaration", JSONObject())
                         .put("references", JSONObject())
-                        .put("documentSymbol", JSONObject())
+                        .put("documentSymbol", JSONObject().put("hierarchicalDocumentSymbolSupport", true))
                         .put("formatting", JSONObject())
                         .put("rename", JSONObject().put("prepareSupport", true))
                         .put("signatureHelp", JSONObject())
@@ -160,6 +192,17 @@ class LocalLanguageServer(
             .put("contentChanges", JSONArray().put(JSONObject().put("text", text))))
     }
 
+    suspend fun didChangeIncremental(uri: Uri, version: Int, previousText: String, newText: String) = withContext(Dispatchers.IO) {
+        val change = if (supportsIncrementalSync()) {
+            LspTextPosition.incrementalChange(previousText, newText)
+        } else {
+            JSONObject().put("text", newText)
+        }
+        sendNotification("textDocument/didChange", JSONObject().put("textDocument", JSONObject()
+            .put("uri", uri.toString()).put("version", version))
+            .put("contentChanges", JSONArray().put(change)))
+    }
+
     suspend fun didSave(uri: Uri, text: String? = null) = withContext(Dispatchers.IO) {
         val params = JSONObject().put("textDocument", JSONObject().put("uri", uri.toString()))
         if (text != null) params.put("text", text)
@@ -178,6 +221,9 @@ class LocalLanguageServer(
 
     suspend fun definition(uri: Uri, line: Int, character: Int): JSONObject =
         withContext(Dispatchers.IO) { request("textDocument/definition", textPositionParams(uri, line, character)) }
+
+    suspend fun declaration(uri: Uri, line: Int, character: Int): JSONObject =
+        withContext(Dispatchers.IO) { request("textDocument/declaration", textPositionParams(uri, line, character)) }
 
     suspend fun references(uri: Uri, line: Int, character: Int, includeDeclaration: Boolean = true): JSONObject =
         withContext(Dispatchers.IO) { request("textDocument/references", textPositionParams(uri, line, character)
@@ -229,6 +275,7 @@ class LocalLanguageServer(
     }
 
     fun stop() {
+        intentionalStop = true
         runCatching { writer?.close() }
         writer = null
         runCatching { process?.outputStream?.close() }
@@ -346,9 +393,19 @@ class LocalLanguageServer(
                     }
                 }
             }
+            if (!intentionalStop && (state == State.RUNNING || state == State.STARTING)) {
+                lastError = "LSP server '$serverId' exited unexpectedly"
+                state = State.FAILED
+                pending.values.forEach { it.completeExceptionally(IllegalStateException(lastError)) }
+                pending.clear()
+            }
         } catch (error: Throwable) {
-            lastError = error.message
-            if (state == State.RUNNING) state = State.FAILED
+            if (!intentionalStop) {
+                lastError = error.message
+                if (state == State.RUNNING || state == State.STARTING) state = State.FAILED
+                pending.values.forEach { it.completeExceptionally(error) }
+                pending.clear()
+            }
         }
     }
 }

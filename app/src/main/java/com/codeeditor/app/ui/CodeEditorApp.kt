@@ -1,6 +1,7 @@
 package com.codeeditor.app.ui
 
 import android.net.Uri
+import android.os.Build
 import androidx.compose.ui.platform.LocalContext
 import com.codeeditor.app.ai.AiAssistantClient
 import com.codeeditor.app.ai.AiConfig
@@ -11,7 +12,10 @@ import com.codeeditor.app.ui.dialogs.AiDiffPreviewDialog
 import com.codeeditor.app.ui.dialogs.LspServersDialog
 import com.codeeditor.app.lsp.LocalLanguageServerManager
 import com.codeeditor.app.lsp.LspDocumentSession
+import com.codeeditor.app.lsp.LspLocation
 import com.codeeditor.app.lsp.LspResponseParser
+import com.codeeditor.app.lsp.LspSymbol
+import com.codeeditor.app.lsp.LspTextEdit
 import com.codeeditor.app.lsp.LspTextPosition
 import com.codeeditor.app.lsp.LspCompletionItem
 import com.codeeditor.app.lsp.openDocument
@@ -69,8 +73,11 @@ fun CodeEditorApp(viewModel: CodeEditorViewModel = viewModel()) {
     val lspManager = remember { LocalLanguageServerManager(context.applicationContext) }
     var showAiDialog by remember { mutableStateOf(false) }
     var showLspDialog by remember { mutableStateOf(false) }
-    val lspServers = remember { lspManager.registeredServers() }
-    val installedLspIds = remember(lspManager) { lspManager.installedServers().map { it.id }.toSet() }
+    var lspStatusRevision by remember { mutableStateOf(0) }
+    var lspRestartNonce by remember { mutableStateOf(0) }
+    val lspStatuses = remember(lspManager, lspStatusRevision, showLspDialog) { lspManager.serverStatuses() }
+    val installedLspIds = remember(lspStatuses) { lspStatuses.filter { it.isBundled }.map { it.spec.id }.toSet() }
+    val deviceAbis = remember { Build.SUPPORTED_ABIS.toList() }
     var aiConfig by remember { mutableStateOf(aiClient.loadConfig()) }
     var aiAnswer by remember { mutableStateOf<String?>(null) }
     var aiError by remember { mutableStateOf<String?>(null) }
@@ -81,6 +88,9 @@ fun CodeEditorApp(viewModel: CodeEditorViewModel = viewModel()) {
     var lspSession by remember { mutableStateOf<LspDocumentSession?>(null) }
     var lspStatus by remember { mutableStateOf("") }
     var lspCompletions by remember { mutableStateOf<List<LspCompletionItem>>(emptyList()) }
+    var lspHoverText by remember { mutableStateOf<String?>(null) }
+    var lspSymbols by remember { mutableStateOf<List<LspSymbol>>(emptyList()) }
+    var lspReferences by remember { mutableStateOf<List<LspLocation>>(emptyList()) }
     var lspSyncedContent by remember { mutableStateOf<String?>(null) }
     var completionInsertText by remember { mutableStateOf<String?>(null) }
     var completionInsertRevision by remember { mutableStateOf(0) }
@@ -139,12 +149,15 @@ fun CodeEditorApp(viewModel: CodeEditorViewModel = viewModel()) {
 
     // Start an APK-bundled, on-device language server for the active document. No cloud service
     // is used. If no compatible executable is bundled for this ABI, the editor remains usable.
-    LaunchedEffect(activeDoc?.uri, activeDoc?.language, workspaceUri, installedLspIds) {
+    LaunchedEffect(activeDoc?.uri, activeDoc?.language, workspaceUri, installedLspIds, lspRestartNonce) {
         editorCursorOffset = 0
         externalCursorOffset = null
         lspSession?.close()
         lspSession = null
         lspCompletions = emptyList()
+        lspHoverText = null
+        lspSymbols = emptyList()
+        lspReferences = emptyList()
         lspSyncedContent = null
         val doc = activeDoc
         if (doc == null) {
@@ -170,8 +183,10 @@ fun CodeEditorApp(viewModel: CodeEditorViewModel = viewModel()) {
                     lspSession = session
                     lspSyncedContent = doc.content
                     lspStatus = "Connected: ${spec.displayName} · local/offline"
+                    lspStatusRevision += 1
                 }.onFailure { error ->
                     lspStatus = "LSP failed: ${error.localizedMessage ?: error.message ?: "unknown error"}"
+                    lspStatusRevision += 1
                 }
             }
         }
@@ -383,13 +398,113 @@ fun CodeEditorApp(viewModel: CodeEditorViewModel = viewModel()) {
                             externalCursorRevision = externalCursorRevision
                         )
                     }
+                    val navigateToLocation: (LspLocation) -> Unit = { location ->
+                        val doc = activeDoc
+                        val targetUri = lspManager.resolveOriginalUri(location.uri)
+                        if (doc != null && targetUri == doc.uri) {
+                            externalCursorOffset = LspTextPosition.offsetAt(doc.content, location.startLine, location.startCharacter)
+                            externalCursorRevision += 1
+                        } else if (targetUri != null) {
+                            pendingDefinitionNavigation = targetUri to (location.startLine to location.startCharacter)
+                            viewModel.openFile(targetUri, targetUri.lastPathSegment?.substringAfterLast('/') ?: "Target")
+                        } else {
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("Target is outside the mirrored workspace.")
+                            }
+                        }
+                    }
                     LspToolsPanel(
                         status = lspStatus,
                         completions = lspCompletions,
                         diagnostics = activeLspDiagnostics,
-                        onCompletionSelected = { insert ->
-                            completionInsertText = insert
-                            completionInsertRevision += 1
+                        connected = lspSession != null,
+                        onHover = {
+                            val session = lspSession
+                            val doc = activeDoc
+                            if (session != null && doc != null) coroutineScope.launch {
+                                runCatching {
+                                    val (line, character) = LspTextPosition.lineCharacterAt(doc.content, editorCursorOffset)
+                                    LspResponseParser.hoverText(session.hover(line, character))
+                                }.onSuccess { text ->
+                                    lspHoverText = text
+                                    if (text == null) snackbarHostState.showSnackbar("No hover information available.")
+                                }.onFailure { error ->
+                                    snackbarHostState.showSnackbar("Hover failed: ${error.localizedMessage ?: error.message}")
+                                }
+                            }
+                        },
+                        onFormat = {
+                            val session = lspSession
+                            val doc = activeDoc
+                            if (session != null && doc != null) coroutineScope.launch {
+                                runCatching {
+                                    if (lspSyncedContent != doc.content) {
+                                        session.update(doc.content)
+                                        lspSyncedContent = doc.content
+                                    }
+                                    LspResponseParser.textEdits(session.formatting())
+                                }.onSuccess { edits ->
+                                    if (edits.isEmpty()) {
+                                        snackbarHostState.showSnackbar("Document is already formatted.")
+                                    } else {
+                                        viewModel.applyAiContent(LspTextPosition.applyTextEdits(doc.content, edits))
+                                        snackbarHostState.showSnackbar("Formatted document via local LSP. You can Undo if needed.")
+                                    }
+                                }.onFailure { error ->
+                                    snackbarHostState.showSnackbar("Format failed: ${error.localizedMessage ?: error.message}")
+                                }
+                            }
+                        },
+                        onReferences = {
+                            val session = lspSession
+                            val doc = activeDoc
+                            if (session != null && doc != null) coroutineScope.launch {
+                                runCatching {
+                                    val (line, character) = LspTextPosition.lineCharacterAt(doc.content, editorCursorOffset)
+                                    LspResponseParser.locations(session.references(line, character))
+                                }.onSuccess { found ->
+                                    lspReferences = found
+                                    if (found.isEmpty()) snackbarHostState.showSnackbar("No references found.")
+                                }.onFailure { error ->
+                                    snackbarHostState.showSnackbar("References failed: ${error.localizedMessage ?: error.message}")
+                                }
+                            }
+                        },
+                        onSymbols = {
+                            val session = lspSession
+                            if (session != null) coroutineScope.launch {
+                                runCatching {
+                                    LspResponseParser.symbols(session.documentSymbols())
+                                }.onSuccess { found ->
+                                    lspSymbols = found
+                                    if (found.isEmpty()) snackbarHostState.showSnackbar("No document symbols found.")
+                                }.onFailure { error ->
+                                    snackbarHostState.showSnackbar("Symbols failed: ${error.localizedMessage ?: error.message}")
+                                }
+                            }
+                        },
+                        hoverText = lspHoverText,
+                        onDismissHover = { lspHoverText = null },
+                        symbols = lspSymbols,
+                        onSymbolSelected = { symbol ->
+                            val doc = activeDoc ?: return@LspToolsPanel
+                            externalCursorOffset = LspTextPosition.offsetAt(doc.content, symbol.startLine, symbol.startCharacter)
+                            externalCursorRevision += 1
+                        },
+                        onDismissSymbols = { lspSymbols = emptyList() },
+                        references = lspReferences,
+                        onReferenceSelected = navigateToLocation,
+                        onDismissReferences = { lspReferences = emptyList() },
+                        onCompletionSelected = { item ->
+                            val insert = item.insertText ?: item.label
+                            val doc = activeDoc
+                            val editRange = item.editRange
+                            if (doc != null && editRange != null) {
+                                viewModel.applyAiContent(LspTextPosition.applyTextEdits(doc.content, listOf(LspTextEdit(editRange, insert))))
+                            } else {
+                                completionInsertText = insert
+                                completionInsertRevision += 1
+                            }
                             lspCompletions = emptyList()
                         },
                         onDiagnosticSelected = { diagnostic ->
@@ -480,8 +595,45 @@ fun CodeEditorApp(viewModel: CodeEditorViewModel = viewModel()) {
 
         if (showLspDialog) {
             LspServersDialog(
-                servers = lspServers,
-                installedIds = installedLspIds,
+                statuses = lspStatuses,
+                deviceAbis = deviceAbis,
+                onStopServer = { serverId ->
+                    lspManager.stopServer(serverId)
+                    if (lspSession?.server?.serverId == serverId) {
+                        lspSession = null
+                        lspCompletions = emptyList()
+                        lspHoverText = null
+                        lspSymbols = emptyList()
+                        lspReferences = emptyList()
+                        lspStatus = "Language server stopped."
+                    }
+                    lspStatusRevision += 1
+                },
+                onRestartServer = { serverId ->
+                    lspManager.stopServer(serverId)
+                    if (lspSession?.server?.serverId == serverId) {
+                        lspSession = null
+                        lspCompletions = emptyList()
+                        lspHoverText = null
+                        lspSymbols = emptyList()
+                        lspReferences = emptyList()
+                    }
+                    val doc = activeDoc
+                    val matchingSpec = doc?.let { editorLanguageId(it.language, it.name) }?.let { lspManager.serverForLanguage(it) }
+                    if (matchingSpec?.id == serverId) {
+                        lspRestartNonce += 1
+                        lspStatus = "Restarting ${matchingSpec.displayName}…"
+                        showLspDialog = false
+                    } else {
+                        val targetName = lspStatuses.firstOrNull { it.spec.id == serverId }?.spec?.displayName ?: serverId
+                        val langs = lspStatuses.firstOrNull { it.spec.id == serverId }?.spec?.languageIds?.joinToString().orEmpty()
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar("Open a $langs file to start $targetName.")
+                        }
+                    }
+                    lspStatusRevision += 1
+                },
+                onRefresh = { lspStatusRevision += 1 },
                 onDismiss = { showLspDialog = false }
             )
         }

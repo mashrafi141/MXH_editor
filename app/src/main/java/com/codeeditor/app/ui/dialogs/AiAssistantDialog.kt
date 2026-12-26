@@ -91,6 +91,13 @@ fun AiAssistantDialog(
                     OutlinedButton(onClick = { onGenerateEdit(config, AiEditTask.REFACTOR, prompt, currentCode, language) }, enabled = canEdit) { Text("Refactor") }
                     OutlinedButton(onClick = { onGenerateEdit(config, AiEditTask.GENERATE_PATCH, prompt, currentCode, language) }, enabled = canEdit) { Text("Generate change") }
                 }
+                OutlinedButton(
+                    onClick = {
+                        val focus = if (prompt.isNotBlank()) "\n\nFocus on: ${prompt.trim()}" else ""
+                        onAsk(config, "Explain what this $language code does clearly, highlighting key logic, edge cases, and potential bugs.$focus", currentCode)
+                    },
+                    enabled = canEdit
+                ) { Text("Explain code") }
                 Text("All code edits open a diff preview first. Nothing changes until you press Apply.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (loading) CircularProgressIndicator()
                 if (!error.isNullOrBlank()) Text(error, color = MaterialTheme.colorScheme.error)

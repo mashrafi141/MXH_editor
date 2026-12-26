@@ -171,7 +171,7 @@ fun PreviewDialog(
                                 console.warn = function(...args) { append(args.join(' '), 'warn'); };
 
                                 try {
-                                    ${document.content}
+                                    ${document.content.replace(Regex("</script", RegexOption.IGNORE_CASE), "<\\/script")}
                                 } catch(e) {
                                     console.error('Runtime Error: ' + e.message);
                                 }
