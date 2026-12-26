@@ -1,0 +1,16 @@
+{
+  "name": "MXH Editors",
+  "description": "Offline-first Android code editor with multi-language Tree-sitter syntax tooling, BYOK AI code-edit proposals with reviewable diffs, and a local stdio LSP client for imported Android-compatible language servers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "BYOK AI assistant",
+    "AI inline completion",
+    "AI debug and refactor proposals",
+    "Diff preview and apply/reject",
+    "Local LSP server bundle manager",
+    "Local LSP stdio client",
+    "Real-time completion UI for installed servers",
+    "Go to Definition navigation",
+    "Live diagnostics panel"
+  ]
+}

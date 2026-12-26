@@ -1,0 +1,1 @@
+Place Android PIE language-server executables in ABI-specific folders here, named exactly as the LSP profile entry point (for example arm64-v8a/libclangd.so). These must be executable Android binaries, not desktop ELF files or ordinary shared libraries. See LSP_SETUP.md for requirements. No server binaries are included in this repository.
